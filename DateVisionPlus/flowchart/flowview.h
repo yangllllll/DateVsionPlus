@@ -41,9 +41,11 @@ protected:
 
 private:
     void applySettings();
+    /** 当前实际缩放系数（直接读变换矩阵，避免与计数器不同步） */
+    qreal currentScale() const;
+    void applyZoom(qreal factor);
 
     OVP::FlowScene *m_scene = nullptr;
-    qreal m_zoom = 1.0;
     bool m_panning = false;
     QPoint m_panAnchor;
 };

@@ -16,6 +16,16 @@
 
 using namespace OVP;
 
+namespace {
+constexpr qreal kZoomStep = 1.15;
+/** 手动缩放的下限：再小就只剩一片点阵，什么都看不清 */
+constexpr qreal kMinZoom = 0.10;
+/** 手动缩放的上限 */
+constexpr qreal kMaxZoom = 3.00;
+/** 适应视图时四周留出的场景单位，避免节点贴边 */
+constexpr qreal kFitMargin = 60.0;
+}
+
 FlowView::FlowView(QWidget *parent)
     : QGraphicsView(parent)
     , m_scene(new FlowScene(this))
@@ -42,8 +52,10 @@ void FlowView::applySettings()
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setDragMode(RubberBandDrag);
+    // 缩放以鼠标位置为锚点；窗口尺寸变化时保持中心不动，
+    // 用 AnchorUnderMouse 在拖动/最大化时会连带改变缩放，导致画布莫名其妙变小
     setTransformationAnchor(AnchorUnderMouse);
-    setResizeAnchor(AnchorUnderMouse);
+    setResizeAnchor(AnchorViewCenter);
     setAcceptDrops(true);
     setFrameShape(QFrame::NoFrame);
     setBackgroundBrush(QColor(14, 19, 24));
@@ -78,26 +90,67 @@ void FlowView::drawBackground(QPainter *painter, const QRectF &rect)
     painter->restore();
 }
 
+qreal FlowView::currentScale() const
+{
+    // 本视图不做旋转/斜切，m11 就是当前缩放系数
+    return transform().m11();
+}
+
+void FlowView::applyZoom(qreal factor)
+{
+    const qreal current = currentScale();
+    if (current <= 0.0)
+        return;
+
+    qreal target = current * factor;
+    // 只朝一个方向夹紧：当前值本身已经越过限制（例如「适应」把大流程缩到 0.05）时，
+    // 另一个方向仍然要能动，否则会卡死在过小的比例上回不来。
+    if (factor > 1.0)
+        target = qMin(target, qMax(kMaxZoom, current));
+    else
+        target = qMax(target, qMin(kMinZoom, current));
+
+    if (qFuzzyCompare(target, current))
+        return;
+
+    const qreal ratio = target / current;
+    scale(ratio, ratio);
+}
+
 void FlowView::zoomIn()
 {
-    if (m_zoom < 3.0) {
-        scale(1.15, 1.15);
-        m_zoom *= 1.15;
-    }
+    applyZoom(kZoomStep);
 }
 
 void FlowView::zoomOut()
 {
-    if (m_zoom > 0.2) {
-        scale(1.0 / 1.15, 1.0 / 1.15);
-        m_zoom /= 1.15;
-    }
+    applyZoom(1.0 / kZoomStep);
 }
 
 void FlowView::zoomFit()
 {
-    if (m_scene)
-        fitInView(m_scene->sceneRect(), Qt::KeepAspectRatio);
+    if (!m_scene)
+        return;
+
+    // 用实际内容包围盒，而不是 sceneRect（场景是 10000×10000 的绘制区，
+    // 按它 fit 会直接把画布缩到 5% 左右，什么都看不见）
+    QRectF content = m_scene->itemsBoundingRect();
+    if (content.isEmpty()) {
+        resetTransform();
+        centerOn(QPointF(0.0, 0.0));
+        return;
+    }
+
+    content = content.adjusted(-kFitMargin, -kFitMargin, kFitMargin, kFitMargin);
+    fitInView(content, Qt::KeepAspectRatio);
+
+    // fitInView 不受缩放上限约束：节点很少时会被放得过大，夹到上限并重新居中
+    const qreal fitted = currentScale();
+    if (fitted > kMaxZoom) {
+        const qreal ratio = kMaxZoom / fitted;
+        scale(ratio, ratio);
+        centerOn(content.center());
+    }
 }
 
 void FlowView::wheelEvent(QWheelEvent *event)
